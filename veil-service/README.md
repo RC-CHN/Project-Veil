@@ -110,7 +110,7 @@ VEIL_ISOLATED_NETNS=1 python3 scripts/smoke.py
 
 `veild -connections -autostart` 使用同一私有控制 socket 管理多个具名连接，自动迁移已有单客户端配置。公共控制层不依赖 procd 或 systemd。连接集合保存在状态目录的 `connections.json`，格式为 `{"version":1,"profiles":[...]}`。
 
-每份 profile 包含 `id`、`name`、`kind`（`connection` 或 `relay`）、`enabled`、`config`（核心客户端配置）、`inlets`（`protocol` 和 `listen` 列表），以及可选的 `relay_id`。relay 是公共配置，不自行开放入口，随引用它的连接使用。最多 64 份配置、每连接 8 个入口。
+每份 profile 包含 `id`、`name`、`kind`（`connection` 或 `relay`）、`enabled`、`config`（核心客户端配置）、`inlets`（`protocol` 和 `listen` 列表），以及可选的主中转 `relay_id` 和备用中转 `backup_relay_id`。指定备用中转时，必须同时指定主中转，且两者 ID 不同。relay 是公共配置，不自行开放入口，随引用它的连接使用。最多 64 份配置、每连接 8 个入口。
 
 | 动作 | 参数及行为 |
 | --- | --- |
@@ -129,7 +129,7 @@ CLI 用 `-id` 指定连接，`-config FILE` 提供 profile，`-apply` 要求立�
 
 ### 自包含连接包
 
-`connection_export`（`id`）返回 `{ "version": 1, "profile": { ... }, "relay": { ... } }`，直连省略 `relay`。导出将 CA 文件转换为 `tls.ca_pem`，只携带证书 PEM 块。`connection_save` 可额外接受 `relay`：它的 ID 必须等于 `profile.relay_id`，两者一起验证和持久保存；已有同 ID 中转必须与导入配置相同，禁止静默覆盖。`expected_revision` 仍约束主连接。LuCI 导入为两者生成新 ID，CLI 导入保持文件中的 ID。
+`connection_export`（`id`）返回 `{ "version": 1, "profile": { ... }, "relay": { ... } }`，直连省略 `relay`，配置备用中转时另含同结构的 `backup_relay`。导出将 CA 文件转换为 `tls.ca_pem`，只携带证书 PEM 块。`connection_save` 可一并接收 `relay` 和 `backup_relay`，ID 必须分别匹配 `profile.relay_id` 和 `profile.backup_relay_id`。连接和中转一起验证、保存。已有同 ID 中转必须与导入配置相同，禁止静默覆盖。`expected_revision` 仍约束主连接。图形界面导入为连接和随附的中转生成新 ID，CLI 导入保持文件中的 ID。
 
 ```sh
 veilctl -socket /var/run/veil/control.sock -id office connection_export > office.json
