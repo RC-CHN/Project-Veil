@@ -356,3 +356,35 @@ func TestMissingDoneRetiresLane(t *testing.T) {
 		t.Fatal("unconfirmed lane remained reusable:", got)
 	}
 }
+
+func TestPoolOnlyLaneHintInvalidation(t *testing.T) {
+	p := testPool(t)
+	a, b := net.Pipe()
+	defer b.Close()
+	c, d := net.Pipe()
+	defer d.Close()
+	first, other := pooled(t, a), pooled(t, c)
+	first.active, other.active = 2, mux.MaxStreams
+	p.all[first], p.all[other], p.total = true, true, 2
+	take := func(want *session) {
+		t.Helper()
+		got, err := p.get(t.Context())
+		if err != nil || got != want {
+			t.Fatalf("got=%p want=%p err=%v", got, want, err)
+		}
+	}
+	take(first)
+	p.put(first)
+	take(first)
+	for range 7 {
+		p.put(other)
+	}
+	take(other)
+	p.drain(other)
+	take(first)
+	p.drain(first)
+	p.cfg.MaxConnections = 2
+	if _, err := p.get(t.Context()); !errors.Is(err, ErrPoolFull) {
+		t.Fatalf("draining lane reused: %v", err)
+	}
+}

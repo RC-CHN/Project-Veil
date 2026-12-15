@@ -24,6 +24,7 @@ type session struct {
 type pool struct {
 	mu                        sync.Mutex
 	all                       map[*session]bool
+	only                      *session // Last scan found exactly one usable lane. Protected by mu.
 	total                     int
 	closed                    bool
 	dialing                   int
@@ -63,6 +64,9 @@ func (p *pool) idleLocked() int {
 func (p *pool) removeLocked(s *session) bool {
 	if !p.all[s] {
 		return false
+	}
+	if p.only == s {
+		p.only = nil
 	}
 	delete(p.all, s)
 	p.total--
@@ -135,6 +139,15 @@ func (p *pool) get(ctx context.Context) (*session, error) {
 			}
 			continue
 		}
+		// Another lane can become available only on put or a successful dial.
+		// With no alternative, bulk preference cannot change the choice. Keep
+		// the normal scan for optional expansion, expiration and full lanes.
+		if s := p.only; s != nil && p.total >= 2 && s.active > 0 && s.active < mux.MaxStreams && !s.draining && !s.mux.Closed() {
+			s.active++
+			p.mu.Unlock()
+			return s, nil
+		}
+		var candidates int
 		var best *session
 		var dead []*session
 		bestBulk := false
@@ -156,6 +169,7 @@ func (p *pool) get(ctx context.Context) (*session, error) {
 			if s.active >= mux.MaxStreams {
 				continue
 			}
+			candidates++
 			_, bulk, _ := s.mux.Snapshot()
 			if best == nil || bestBulk && !bulk || bestBulk == bulk && s.active < best.active {
 				best = s
@@ -231,6 +245,7 @@ func (p *pool) get(ctx context.Context) (*session, error) {
 			p.dialError, p.retryAt, p.retryDelay = nil, time.Time{}, 0
 			s.active = 1
 			p.all[s] = true
+			p.only = nil
 			p.mu.Unlock()
 			return s, nil
 		}
@@ -241,6 +256,9 @@ func (p *pool) get(ctx context.Context) (*session, error) {
 			continue
 		}
 		if best != nil {
+			if candidates == 1 {
+				p.only = best
+			}
 			best.active++
 			p.mu.Unlock()
 			return best, nil
@@ -328,8 +346,13 @@ func (p *pool) put(s *session) {
 		p.mu.Unlock()
 		return
 	}
+	if p.only != s {
+		p.only = nil
+	}
 	s.active--
-	s.at = time.Now()
+	if s.active == 0 {
+		s.at = time.Now()
+	}
 	drop := s.mux.Closed() || p.closed || (s.active == 0 && (s.draining || p.idleLocked() > p.cfg.MaxIdle))
 	if drop {
 		p.removeLocked(s)
