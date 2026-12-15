@@ -166,7 +166,13 @@ func TestReverseTrafficWhileDownloadBlocked(t *testing.T) {
 	received := make(chan string, 1)
 	var sent atomic.Int64
 	dst := target(t, func(c net.Conn) {
-		c.(*net.TCPConn).SetWriteBuffer(4096)
+		// Start only after the client has limited its receive buffer. Let
+		// full chunks through until the downstream actually blocks.
+		var start [1]byte
+		if _, err := io.ReadFull(c, start[:]); err != nil || start[0] != 1 {
+			return
+		}
+		c.(*net.TCPConn).SetWriteBuffer(128 << 10)
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
@@ -193,8 +199,13 @@ func TestReverseTrafficWhileDownloadBlocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	c.SetReadBuffer(4096)
+	if err := c.SetReadBuffer(4096); err != nil {
+		t.Fatal(err)
+	}
 	c.SetWriteDeadline(time.Now().Add(3 * time.Second))
+	if err := writeAll(c, []byte{1}); err != nil {
+		t.Fatal(err)
+	}
 	await(t, func() bool { return sent.Load() > 0 })
 	// Wait for the downstream writer to stop progressing under backpressure.
 	previous := int64(-1)
@@ -202,6 +213,9 @@ func TestReverseTrafficWhileDownloadBlocked(t *testing.T) {
 	for {
 		time.Sleep(100 * time.Millisecond)
 		n := sent.Load()
+		if n == 64<<20 {
+			t.Fatal("download completed without backpressure")
+		}
 		if n == previous {
 			break
 		}

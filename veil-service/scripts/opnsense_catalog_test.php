@@ -40,6 +40,14 @@ namespace {
     require $argv[1] . '/Engine.php';
     require $argv[1] . '/Catalog.php';
     function check(bool $ok, string $message): void { if (!$ok) { throw new RuntimeException($message); } }
+    function localAddress(): string {
+        // The adapter and daemon share the host network with other tests.
+        $socket = stream_socket_server('tcp://127.0.0.1:0', $errno, $error);
+        check($socket !== false, 'cannot allocate test listener');
+        $address = stream_socket_get_name($socket, false);
+        fclose($socket);
+        return $address;
+    }
     function request(string $action, array $data = []): array {
         return Catalog::execute('connection', ['version' => 1, 'action' => $action] + $data);
     }
@@ -50,7 +58,7 @@ namespace {
     $config = ['role' => 'client', 'server' => '127.0.0.1:1', 'secret' => rtrim(strtr(base64_encode(str_repeat(chr(17), 32)), '+/', '-_'), '='),
         'tls' => ['mode' => 'tls', 'server_name' => 'localhost']];
     $profile = ['id' => 'one', 'name' => 'One', 'kind' => 'connection', 'enabled' => true,
-        'config' => $config, 'inlets' => [['protocol' => 'mixed', 'listen' => '127.0.0.1:39181']]];
+        'config' => $config, 'inlets' => [['protocol' => 'mixed', 'listen' => localAddress()]]];
     $saved = request('connection_save', ['profile' => $profile, 'expected_revision' => '', 'apply' => true]);
     check(!isset($saved['error']) && row('one')['state'] === 'running', 'create/start: ' . json_encode($saved));
     $revision = row('one')['revision']; $before = Config::$writes;
@@ -67,13 +75,14 @@ namespace {
     catch (RuntimeException $e) { check(str_contains($e->getMessage(), 'injected'), 'unexpected storage exception'); }
     Config::$failSave = false;
     check(Engine::call('connections_get')['revision'] === $before['revision'] && Config::$locks === 0, 'failed XML write mutated engine or leaked lock');
-    $two = $profile; $two['id'] = 'two'; $two['name'] = 'Two'; $two['inlets'][0]['listen'] = '127.0.0.1:39182';
+    $address = localAddress();
+    $two = $profile; $two['id'] = 'two'; $two['name'] = 'Two'; $two['inlets'][0]['listen'] = $address;
     $raced = null;
-    Config::$afterSave = function () use (&$raced): void { $raced = stream_socket_server('tcp://127.0.0.1:39182', $errno, $error); };
+    Config::$afterSave = function () use (&$raced, $address): void { $raced = stream_socket_server('tcp://' . $address, $errno, $error); };
     $racing = request('connection_save', ['profile' => $two, 'expected_revision' => '', 'apply' => true]);
-    check(($racing['error']['code'] ?? '') === 'invalid_config' && count(json_decode(Config::$saved['catalog'], true)['profiles']) === 1, 'post-XML bind race trapped an invalid platform draft');
+    check(is_resource($raced) && ($racing['error']['code'] ?? '') === 'invalid_config' && count(json_decode(Config::$saved['catalog'], true)['profiles']) === 1, 'post-XML bind race trapped an invalid platform draft');
     fclose($raced);
-    $blocked = stream_socket_server('tcp://127.0.0.1:39182', $errno, $error);
+    $blocked = stream_socket_server('tcp://' . $address, $errno, $error);
     check($blocked !== false, 'test listener unavailable');
     $failed = request('connection_save', ['profile' => $two, 'expected_revision' => '', 'apply' => true]);
     check(($failed['error']['code'] ?? '') === 'invalid_config', 'bind failure not reported');
@@ -89,7 +98,7 @@ namespace {
         $deleted = request('connection_delete', ['id' => $id, 'expected_revision' => row($id)['revision']]);
         check(!isset($deleted['error']), 'delete failed');
     }
-    Config::$saved['catalog'] = ''; Config::$saved['profile'] = json_encode($config + ['inbound' => 'mixed', 'listen' => '127.0.0.1:39183']);
+    Config::$saved['catalog'] = ''; Config::$saved['profile'] = json_encode($config + ['inbound' => 'mixed', 'listen' => localAddress()]);
     Config::$saved['enabled'] = '1';
     $migrated = Catalog::execute('configure');
     check(!isset($migrated['error']) && row('default')['state'] === 'running' && Config::$saved['profile'] === '', 'legacy migration failed: ' . json_encode($migrated));
