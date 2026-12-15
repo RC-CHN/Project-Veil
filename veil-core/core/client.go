@@ -102,6 +102,15 @@ func (c *Client) PoolStats() PoolStats {
 	return p
 }
 
+const acquireTunnel = "acquire tunnel"
+
+// BeforeOpen reports whether Client.Open failed obtaining its initial tunnel.
+// No OPEN was sent for this request, including on a replacement session.
+func BeforeOpen(err error) bool {
+	op, ok := err.(*OpError)
+	return ok && op.Op == acquireTunnel
+}
+
 // Open waits for remote OPENED. ctx governs the entire stream lifetime, not
 // just dialing. The caller must Close the stream even if it never calls Relay.
 func (c *Client) Open(ctx context.Context, address string) (*Stream, error) {
@@ -118,7 +127,7 @@ func (c *Client) Open(ctx context.Context, address string) (*Stream, error) {
 	if err != nil {
 		stopClient()
 		cancel()
-		return nil, opError("acquire tunnel", err)
+		return nil, opError(acquireTunnel, err)
 	}
 	stream, err := channel.mux.Open(ctx, payload)
 	// A reused transport can die between pool selection and OPENED. At this

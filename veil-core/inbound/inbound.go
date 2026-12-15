@@ -11,13 +11,18 @@ import (
 	"veil/internal/wire"
 )
 
+// Opener starts a stream without coupling inlets to a specific pool.
+type Opener interface {
+	Open(context.Context, string) (*core.Stream, error)
+}
+
 // Handler owns conn and must close it on cancellation. Callers bound concurrent
 // invocations and cancel ctx on stop. The provided handlers honor this contract.
 type Handler func(ctx context.Context, conn net.Conn) error
 
 // SOCKS5 implements unauthenticated CONNECT. Success is sent only after the
 // destination has connected. timeout bounds local negotiation and replies.
-func SOCKS5(client *core.Client, timeout time.Duration) Handler {
+func SOCKS5(client Opener, timeout time.Duration) Handler {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
@@ -30,7 +35,7 @@ func SOCKS5(client *core.Client, timeout time.Duration) Handler {
 	}
 }
 
-func serveSOCKS5(ctx context.Context, local net.Conn, reader *bufio.Reader, client *core.Client, timeout time.Duration) error {
+func serveSOCKS5(ctx context.Context, local net.Conn, reader *bufio.Reader, client Opener, timeout time.Duration) error {
 	address, err := socks.ReadConnect(reader, local)
 	relayConn := local
 	if err == nil && reader.Buffered() > 0 {

@@ -37,14 +37,16 @@ type Counters struct {
 }
 
 type Snapshot struct {
-	Diagnostics         *Diagnostics `json:"diagnostics,omitempty"`
-	Relay               *Snapshot    `json:"relay,omitempty"`
-	State               string       `json:"state"`
-	Listen              string       `json:"listen,omitempty"`
-	Role                string       `json:"role,omitempty"`
-	Stats               Counters     `json:"stats"`
-	Error               string       `json:"error,omitempty"`
-	LastConnectionError string       `json:"last_connection_error,omitempty"`
+	BackupRelay         *Snapshot       `json:"backup_relay,omitempty"`
+	Failover            *FailoverStatus `json:"failover,omitempty"`
+	Diagnostics         *Diagnostics    `json:"diagnostics,omitempty"`
+	Relay               *Snapshot       `json:"relay,omitempty"`
+	State               string          `json:"state"`
+	Listen              string          `json:"listen,omitempty"`
+	Role                string          `json:"role,omitempty"`
+	Stats               Counters        `json:"stats"`
+	Error               string          `json:"error,omitempty"`
+	LastConnectionError string          `json:"last_connection_error,omitempty"`
 }
 
 func (r *Runtime) active() bool {

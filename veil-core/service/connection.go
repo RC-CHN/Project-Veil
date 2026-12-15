@@ -14,15 +14,12 @@ import (
 	"veil/inbound"
 )
 
-// Inlet is a local proxy listener. All inlets of a Connection share one pool.
+// Inlet is a local proxy listener. All inlets share the same route selection and pools.
 type Inlet struct {
 	Protocol string `json:"protocol"`
 	Listen   string `json:"listen"`
 }
 
-// Connection owns a client, its listeners and an optional local relay adapter.
-// The owner serializes SetInlets and Close; snapshots and probes may run concurrently.
-// Relay uses the same TCP forwarding path as a separately deployed Veil chain.
 type proxyListener struct {
 	inlet   Inlet
 	handler atomic.Pointer[inbound.Handler]
@@ -30,13 +27,22 @@ type proxyListener struct {
 	done    chan struct{}
 }
 
+type connectionPath struct {
+	client *core.Client
+	relay  Runtime
+}
+
+// Connection owns its listeners and an independent pool for each path.
+// The owner serializes SetInlets and Close; snapshots and probes may run concurrently.
 type Connection struct {
+	connectionPath
+	backup    *connectionPath
+	routes    *failover
+	opener    inbound.Opener
 	ctx       context.Context
 	cfg       Config
 	listeners map[string]*proxyListener
 	mu        sync.Mutex
-	client    *core.Client
-	relay     Runtime
 	cancel    context.CancelFunc
 	wg        sync.WaitGroup
 	inlets    []Inlet
@@ -51,6 +57,14 @@ func clientSettings(c Config) core.ClientConfig {
 }
 
 func OpenConnection(cfg Config, inlets []Inlet, relay *Config) (*Connection, error) {
+	return OpenConnectionWithBackup(cfg, inlets, relay, nil)
+}
+
+// OpenConnectionWithBackup enables failover only for an explicit second relay.
+func OpenConnectionWithBackup(cfg Config, inlets []Inlet, relay, backup *Config) (*Connection, error) {
+	if backup != nil && relay == nil {
+		return nil, errors.New("backup requires a primary relay")
+	}
 	if cfg.Role != "client" || cfg.Target != "" {
 		return nil, errors.New("connection requires a proxy client")
 	}
@@ -59,23 +73,20 @@ func OpenConnection(cfg Config, inlets []Inlet, relay *Config) (*Connection, err
 	}
 	c := &Connection{}
 	c.history.started = time.Now().UTC()
-	if relay != nil {
-		r := *relay
-		r.Role = "client"
-		r.Listen = "127.0.0.1:0"
-		r.Target = cfg.Server
-		r.Inbound = ""
-		if err := c.relay.Start(r); err != nil {
-			return nil, fmt.Errorf("relay: %w", err)
-		}
-		cfg.Server = c.relay.Snapshot().Listen
-	}
-	client, err := core.NewClient(clientSettings(cfg))
-	if err != nil {
-		c.relay.Close()
+	if err := c.connectionPath.start(cfg, relay, backup != nil); err != nil {
 		return nil, err
 	}
-	c.client = client
+	c.opener = c.client
+	if backup != nil {
+		c.backup = &connectionPath{}
+		if err := c.backup.start(cfg, backup, true); err != nil {
+			c.client.Close()
+			c.relay.Close()
+			return nil, fmt.Errorf("backup: %w", err)
+		}
+		c.routes = &failover{paths: [2]relayPath{{client: c.client}, {client: c.backup.client}}}
+		c.opener = c.routes
+	}
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 	c.cfg = cfg
 	c.listeners = map[string]*proxyListener{}
@@ -84,6 +95,31 @@ func OpenConnection(cfg Config, inlets []Inlet, relay *Config) (*Connection, err
 		return nil, err
 	}
 	return c, nil
+}
+
+func (c *connectionPath) start(cfg Config, relay *Config, redundant bool) error {
+	if relay != nil {
+		r := *relay
+		r.Role = "client"
+		r.Listen = "127.0.0.1:0"
+		r.Target = cfg.Server
+		r.Inbound = ""
+		if err := c.relay.Start(r); err != nil {
+			return fmt.Errorf("relay: %w", err)
+		}
+		cfg.Server = c.relay.Snapshot().Listen
+	}
+	settings := clientSettings(cfg)
+	if redundant {
+		settings.AcquireTimeout = 3 * time.Second
+	}
+	client, err := core.NewClient(settings)
+	if err != nil {
+		c.relay.Close()
+		return err
+	}
+	c.client = client
+	return nil
 }
 
 // SetInlets changes listeners without closing the shared client pool. New binds
@@ -104,11 +140,11 @@ func (c *Connection) SetInlets(inlets []Inlet) error {
 		var h inbound.Handler
 		switch entry.Protocol {
 		case "socks":
-			h = inbound.SOCKS5(c.client, sec(c.cfg.HandshakeSeconds))
+			h = inbound.SOCKS5(c.opener, sec(c.cfg.HandshakeSeconds))
 		case "http":
-			h = inbound.HTTP(c.client, sec(c.cfg.HandshakeSeconds))
+			h = inbound.HTTP(c.opener, sec(c.cfg.HandshakeSeconds))
 		case "mixed":
-			h = inbound.Mixed(c.client, sec(c.cfg.HandshakeSeconds))
+			h = inbound.Mixed(c.opener, sec(c.cfg.HandshakeSeconds))
 		default:
 			rollback()
 			return errors.New("invalid inlet protocol")
@@ -161,7 +197,13 @@ func (c *Connection) SetInlets(inlets []Inlet) error {
 	return nil
 }
 
-func (c *Connection) failure(err error) { c.history.record(err) }
+func (c *Connection) failure(err error) {
+	// The inlet still counts failed requests. A suppressed retry has no new
+	// network error and is already counted by FailoverStatus.Suppressed.
+	if err != errRelayCooldown {
+		c.history.record(err)
+	}
+}
 func (c *Connection) Close() {
 	if c.cancel != nil {
 		c.cancel()
@@ -169,8 +211,14 @@ func (c *Connection) Close() {
 	if c.client != nil {
 		c.client.Close()
 	}
+	if c.backup != nil {
+		c.backup.client.Close()
+	}
 	c.wg.Wait()
 	c.relay.Close()
+	if c.backup != nil {
+		c.backup.relay.Close()
+	}
 }
 func (c *Connection) Snapshot() Snapshot {
 	c.mu.Lock()
@@ -188,6 +236,14 @@ func (c *Connection) Snapshot() Snapshot {
 	}
 	a := &c.client.Stats
 	s.Stats = counters(a)
+	if c.backup != nil {
+		r := c.backup.relay.Snapshot()
+		s.BackupRelay = &r
+		s.Failover = c.routes.status()
+		s.Failover.BackupPool = c.backup.client.PoolStats()
+		s.Stats.ActiveStreams += c.backup.client.Stats.ActiveStreams.Load()
+		s.Stats.Completed += c.backup.client.Stats.Completed.Load()
+	}
 	return s
 }
 func (c *Connection) Inlets() []Inlet {
@@ -208,7 +264,7 @@ func (c *Connection) ProbeHTTP(ctx context.Context, target string) error {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		inbound.Serve(serveCtx, ln, inbound.HTTP(c.client, 8*time.Second), inbound.ServeOptions{})
+		inbound.Serve(serveCtx, ln, inbound.HTTP(c.opener, 8*time.Second), inbound.ServeOptions{})
 	}()
 	defer func() { cancel(); ln.Close(); <-done }()
 	transport := &http.Transport{Proxy: http.ProxyURL(proxy), DisableKeepAlives: true, MaxResponseHeaderBytes: 16 << 10}

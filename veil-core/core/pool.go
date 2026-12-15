@@ -74,6 +74,12 @@ func (p *pool) removeLocked(s *session) bool {
 	return true
 }
 func stopSession(s *session) { s.mux.Close(); s.mux.Wait() }
+func (p *pool) acquireTimeout() time.Duration {
+	if t := p.cfg.AcquireTimeout; t > 0 && t < p.cfg.HandshakeTimeout {
+		return t
+	}
+	return p.cfg.HandshakeTimeout
+}
 func (p *pool) get(ctx context.Context) (*session, error) {
 	var cancel context.CancelFunc
 	var waiter *list.Element
@@ -112,7 +118,7 @@ func (p *pool) get(ctx context.Context) (*session, error) {
 		p.mu.Unlock()
 		if cancel == nil {
 			// Queueing and any subsequent dial share the original budget.
-			ctx, cancel = context.WithTimeout(ctx, p.cfg.HandshakeTimeout)
+			ctx, cancel = context.WithTimeout(ctx, p.acquireTimeout())
 		}
 		select {
 		case <-ctx.Done():
@@ -296,7 +302,7 @@ func muxOptions(c net.Conn, cfg Config, server bool) mux.Options {
 func (p *pool) dial(ctx context.Context) (*session, error) {
 	cfg := p.cfg.Config
 	cfg.Traffic = p.traffic.Load()
-	ctx, cancel := context.WithTimeout(ctx, p.cfg.HandshakeTimeout)
+	ctx, cancel := context.WithTimeout(ctx, p.acquireTimeout())
 	defer cancel()
 	raw, err := p.cfg.DialContext(ctx, "tcp", p.cfg.Server)
 	if err != nil {
@@ -304,7 +310,8 @@ func (p *pool) dial(ctx context.Context) (*session, error) {
 	}
 	stop := context.AfterFunc(ctx, func() { raw.Close() })
 	defer stop()
-	raw.SetDeadline(time.Now().Add(p.cfg.HandshakeTimeout))
+	deadline, _ := ctx.Deadline()
+	raw.SetDeadline(deadline)
 	c, err := p.handshake(ctx, raw)
 	if err != nil {
 		raw.Close()

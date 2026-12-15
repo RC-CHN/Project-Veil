@@ -56,6 +56,8 @@ type ClientConfig struct {
 	Config
 	Server      string
 	DialContext DialFunc
+	// AcquireTimeout optionally shortens queue and TCP/TLS setup for redundant paths.
+	AcquireTimeout time.Duration
 }
 
 // FallbackFunc handles an unauthenticated, decrypted ordinary TLS stream.

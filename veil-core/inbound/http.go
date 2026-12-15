@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-	"veil/core"
 	"veil/internal/wire"
 )
 
@@ -54,16 +53,16 @@ func (c *readerConn) CloseWrite() error {
 
 // HTTP accepts HTTPS CONNECT tunnels and absolute-form HTTP requests. Plain
 // HTTP uses one request per local connection; bodies stream with backpressure.
-func HTTP(client *core.Client, timeout time.Duration) Handler {
+func HTTP(client Opener, timeout time.Duration) Handler {
 	return httpProxy(client, timeout, false)
 }
 
 // Mixed accepts SOCKS5 and HTTP on one listener, sharing the same client pool.
-func Mixed(client *core.Client, timeout time.Duration) Handler {
+func Mixed(client Opener, timeout time.Duration) Handler {
 	return httpProxy(client, timeout, true)
 }
 
-func httpProxy(client *core.Client, timeout time.Duration, mixed bool) Handler {
+func httpProxy(client Opener, timeout time.Duration, mixed bool) Handler {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
