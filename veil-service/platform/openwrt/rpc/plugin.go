@@ -20,7 +20,7 @@ var methods = map[string]map[string]any{
 	"connection_get":    {"id": ""},
 	"connection_export": {"id": ""},
 	"connection_test":   {"id": ""},
-	"connection_save":   {"profile": map[string]any{}, "relay": map[string]any{}, "expected_revision": "", "apply": true},
+	"connection_save":   {"profile": map[string]any{}, "relay": map[string]any{}, "backup_relay": map[string]any{}, "expected_revision": "", "apply": true},
 	"connection_start":  {"id": "", "expected_revision": ""},
 	"connection_stop":   {"id": "", "expected_revision": ""},
 	"connection_delete": {"id": "", "expected_revision": ""},
@@ -79,11 +79,13 @@ func Run(ctx context.Context, args []string, input io.Reader, output io.Writer, 
 			return encoder.Encode(control.Fail("invalid_request", errors.New("invalid profile")))
 		}
 	}
-	if b, exists := params["relay"]; exists && string(b) != "null" {
-		d := json.NewDecoder(bytes.NewReader(b))
-		d.DisallowUnknownFields()
-		if err := d.Decode(&q.Relay); err != nil || q.Relay == nil {
-			return encoder.Encode(control.Fail("invalid_request", errors.New("invalid relay")))
+	for field, dst := range map[string]**control.Profile{"relay": &q.Relay, "backup_relay": &q.BackupRelay} {
+		if b, exists := params[field]; exists && string(b) != "null" {
+			d := json.NewDecoder(bytes.NewReader(b))
+			d.DisallowUnknownFields()
+			if err := d.Decode(dst); err != nil || *dst == nil {
+				return encoder.Encode(control.Fail("invalid_request", errors.New("invalid relay")))
+			}
 		}
 	}
 	if b, exists := params["apply"]; exists {

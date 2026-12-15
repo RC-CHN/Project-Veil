@@ -7,7 +7,7 @@ const fields = {
   connection_get: ['id'],
   connection_export: ['id'],
   connection_test: ['id'],
-  connection_save: ['profile', 'expected_revision', 'apply', 'relay'],
+  connection_save: ['profile', 'expected_revision', 'apply', 'relay', 'backup_relay'],
   connection_start: ['id', 'expected_revision'],
   connection_stop: ['id', 'expected_revision'],
   connection_delete: ['id', 'expected_revision'],

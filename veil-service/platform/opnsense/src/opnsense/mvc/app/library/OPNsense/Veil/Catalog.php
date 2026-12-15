@@ -94,15 +94,18 @@ class Catalog
             if ($operation !== 'connection_save' && !isset($profiles[$id])) {
                 return self::fail('not_found', 'Connection not found');
             }
-            $relay = $request['relay'] ?? null;
-            $previousRelay = null;
+            $previousRelays = [];
             if ($operation === 'connection_save') {
                 if (!is_array($profile)) { return self::fail('invalid_config', 'Profile required'); }
-                if ($relay !== null) {
-                    if (!is_array($relay) || ($relay['kind'] ?? '') !== 'relay' || ($profile['relay_id'] ?? '') !== ($relay['id'] ?? null) || $id === $relay['id']) {
+                foreach (['relay', 'backup_relay'] as $key) {
+                    $relay = $request[$key] ?? null;
+                    if ($relay === null) { continue; }
+                    if (!is_array($relay) || ($relay['kind'] ?? '') !== 'relay' || ($profile[$key . '_id'] ?? '') !== ($relay['id'] ?? null) || $id === $relay['id']) {
                         return self::fail('invalid_config', 'Invalid embedded relay');
                     }
-                    $previousRelay = $profiles[$relay['id']] ?? null;
+                    if (isset($profiles[$relay['id']])) {
+                        $previousRelays[$relay['id']] = $profiles[$relay['id']];
+                    }
                     $profiles[$relay['id']] = $relay;
                 }
                 $profiles[$id] = $profile;
@@ -117,9 +120,9 @@ class Catalog
             $candidate = ['version' => 1, 'profiles' => array_values($profiles)];
             $valid = Engine::call('connections_validate', ['config' => $candidate]);
             if (isset($valid['error'])) { return $valid; }
-            if ($previousRelay !== null) {
+            foreach ($previousRelays as $relayId => $previousRelay) {
                 $normalized = array_column($valid['config']['profiles'], null, 'id');
-                if ($normalized[$relay['id']] != $previousRelay) {
+                if ($normalized[$relayId] != $previousRelay) {
                     return self::fail('invalid_config', 'Embedded relay already exists; import with a new ID');
                 }
             }

@@ -94,7 +94,18 @@ namespace {
     check(!isset($stopped['error']) && row('one')['state'] === 'stopped' && row('two')['state'] === 'running', 'stop affected another connection');
     $export = request('connection_export', ['id' => 'two']);
     check(($export['profile']['id'] ?? '') === 'two', 'export failed');
-    foreach (['one', 'two'] as $id) {
+    $relay = ['id' => 'primary', 'name' => 'Primary', 'kind' => 'relay', 'enabled' => false, 'inlets' => [], 'config' => $config];
+    $backup = $relay; $backup['id'] = 'backup'; $backup['name'] = 'Backup'; $backup['config']['server'] = '127.0.0.1:2';
+    $two['relay_id'] = 'primary'; $two['backup_relay_id'] = 'backup';
+    $chain = request('connection_save', ['profile' => $two, 'relay' => $relay, 'backup_relay' => $backup,
+        'expected_revision' => row('two')['revision'], 'apply' => true]);
+    check(!isset($chain['error']) && row('two')['backup_relay_id'] === 'backup', 'backup relay missing');
+    $chainExport = request('connection_export', ['id' => 'two']);
+    check($chainExport['backup_relay']['config']['server'] === '127.0.0.1:2', 'backup export failed');
+    $backup['name'] = 'Conflicting backup';
+    $conflict = request('connection_save', ['profile' => $two, 'backup_relay' => $backup, 'expected_revision' => row('two')['revision']]);
+    check(isset($conflict['error']) && row('backup')['name'] === 'Backup', 'backup collision overwrote profile');
+    foreach (['one', 'two', 'primary', 'backup'] as $id) {
         $deleted = request('connection_delete', ['id' => $id, 'expected_revision' => row($id)['revision']]);
         check(!isset($deleted['error']), 'delete failed');
     }

@@ -2,6 +2,16 @@
 window.VeilTranslations = {
   "en": {},
   "zh": {
+    "Primary relay": "主中转",
+    "Backup relay": "备用中转",
+    "Backup relay tunnel": "备用中转隧道",
+    "No backup": "不使用备用中转",
+    "In use": "使用中",
+    "Both relays are unavailable. Retrying automatically.": "主备中转均不可用，将自动重试。",
+    "Relay switches": "中转切换次数",
+    "Suppressed retries": "已抑制重试",
+    "Active streams via backup": "备用路径活动流",
+    "If the primary relay fails, new connections use the backup until the primary recovers.": "主中转故障时，新连接自动使用备用中转。主中转恢复后自动切回。",
     "Retry": "重试",
     "Access": "访问范围",
     "Active local connections": "当前入口连接数",

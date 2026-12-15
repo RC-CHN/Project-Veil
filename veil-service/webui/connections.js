@@ -31,12 +31,13 @@ window.VeilConnections = function (options) {
   const list = () => request('connections');
   const get = (id) => request('connection_get', { id });
   const exportConnection = (id) => request('connection_export', { id });
-  const save = (profile, expected_revision, apply, relay) =>
+  const save = (profile, expected_revision, apply, relay, backup_relay) =>
     request('connection_save', {
       profile,
       expected_revision,
       apply,
       ...(relay ? { relay } : {}),
+      ...(backup_relay ? { backup_relay } : {}),
     });
   const start = (id, expected_revision) =>
     request('connection_start', { id, expected_revision });
@@ -220,6 +221,16 @@ window.VeilConnections = function (options) {
             metric(_('Active streams'), stats.active_streams),
             metric(_('Rejected connections'), stats.rejected),
             metric(_('Failed operations'), stats.failed),
+            ...(snapshot.failover
+              ? [
+                  metric(_('Relay switches'), snapshot.failover.switches),
+                  metric(_('Suppressed retries'), snapshot.failover.suppressed),
+                  metric(
+                    _('Active streams via backup'),
+                    snapshot.failover.backup_pool.streams,
+                  ),
+                ]
+              : []),
             ...(pool
               ? [
                   metric(
@@ -308,6 +319,7 @@ window.VeilConnections = function (options) {
         ),
         hop(_('Exit tunnel'), row),
         row.relay ? hop(_('Relay tunnel'), row.relay) : '',
+        row.backup_relay ? hop(_('Backup relay tunnel'), row.backup_relay) : '',
         E(
           'p',
           { class: 'veil-muted' },
@@ -429,7 +441,12 @@ window.VeilConnections = function (options) {
                 new Blob(
                   [
                     JSON.stringify(
-                      { version: 1, profile: v.profile, relay: v.relay },
+                      {
+                        version: 1,
+                        profile: v.profile,
+                        relay: v.relay,
+                        backup_relay: v.backup_relay,
+                      },
                       null,
                       2,
                     ),
@@ -509,13 +526,42 @@ window.VeilConnections = function (options) {
             del,
           ]),
         );
-        var route = r.relay_id
-          ? E('div', { class: 'veil-route' }, [
-              E('span', {}, _('Via') + ' ' + r.relay_name),
-              E('code', {}, r.relay_server),
-              E('span', {}, '→ ' + r.server),
+        const running = r.state === 'running';
+        const unavailable = running && r.failover?.both_unavailable;
+        const backupActive = running && r.failover?.using_backup;
+        const relayLine = (title, name, server, active) =>
+          E('div', { class: 'veil-route' }, [
+            E('span', {}, title + ' · ' + name),
+            E('code', {}, server),
+            active
+              ? E('strong', { class: 'veil-active-path' }, _('In use'))
+              : '',
+          ]);
+        const route = r.backup_relay_id
+          ? E('div', { class: 'veil-paths' }, [
+              relayLine(
+                _('Primary relay'),
+                r.relay_name,
+                r.relay_server,
+                running && !unavailable && !backupActive,
+              ),
+              relayLine(
+                _('Backup relay'),
+                r.backup_relay_name,
+                r.backup_relay_server,
+                backupActive && !unavailable,
+              ),
+              unavailable
+                ? E(
+                    'span',
+                    { class: 'veil-error' },
+                    _('Both relays are unavailable. Retrying automatically.'),
+                  )
+                : '',
             ])
-          : E('span', { class: 'veil-muted' }, _('Direct connection'));
+          : r.relay_id
+            ? relayLine(_('Via'), r.relay_name, r.relay_server, false)
+            : E('span', { class: 'veil-muted' }, _('Direct connection'));
         var endpoints = (r.inlets || []).map(function (i) {
           return E('div', { class: 'veil-endpoint' }, [
             E(
@@ -659,7 +705,7 @@ window.VeilConnections = function (options) {
           });
       }
     },
-    edit: function (profile, revision, embeddedRelay) {
+    edit: function (profile, revision, embedded = []) {
       var p = JSON.parse(JSON.stringify(profile));
       var cfg = p.config;
       var tls = cfg.tls || {};
@@ -699,30 +745,29 @@ window.VeilConnections = function (options) {
       );
       var enabled = E('input', { type: 'checkbox', id: 'veil-enabled' });
       enabled.checked = p.enabled;
-      var relay = select(
-        [['', _('Direct connection')]].concat(
-          this.rows
-            .concat(
-              embeddedRelay
-                ? [
-                    {
-                      id: embeddedRelay.id,
-                      kind: 'relay',
-                      name: embeddedRelay.name,
-                      server: embeddedRelay.config.server,
-                    },
-                  ]
-                : [],
-            )
-            .filter(function (r) {
-              return r.kind === 'relay';
-            })
-            .map(function (r) {
-              return [r.id, r.name + ' · ' + r.server];
-            }),
-        ),
+      const relays = this.rows
+        .concat(embedded)
+        .filter((r) => r.kind === 'relay')
+        .map((r) => [r.id, r.name + ' · ' + (r.server || r.config.server)]);
+      const relay = select(
+        [['', _('Direct connection')], ...relays],
         p.relay_id || '',
       );
+      const backup = select(
+        [['', _('No backup')], ...relays],
+        p.backup_relay_id || '',
+      );
+      let previousRelay = relay.value;
+      const updateBackup = () => {
+        if (!relay.value) backup.value = '';
+        else if (relay.value === backup.value) backup.value = previousRelay;
+        previousRelay = relay.value;
+        backup.disabled = !relay.value;
+        for (const item of backup.options)
+          item.disabled = !!item.value && item.value === relay.value;
+      };
+      relay.addEventListener('change', updateBackup);
+      updateBackup();
       var feedback = E('p', { class: 'veil-error', role: 'alert' });
       var fieldMap = {
         name: name,
@@ -936,7 +981,17 @@ window.VeilConnections = function (options) {
         p.kind === 'connection'
           ? E('div', {}, [
               E('h4', {}, _('Connection path')),
-              field(_('Connect through'), relay),
+              E('div', { class: 'veil-form-grid' }, [
+                field(_('Connect through'), relay),
+                field(_('Backup relay'), backup),
+              ]),
+              E(
+                'small',
+                { class: 'veil-muted' },
+                _(
+                  'If the primary relay fails, new connections use the backup until the primary recovers.',
+                ),
+              ),
               E('h4', {}, _('Local proxy listeners')),
               E(
                 'p',
@@ -987,6 +1042,7 @@ window.VeilConnections = function (options) {
           p.config = config;
           p.name = name.value.trim();
           p.relay_id = p.kind === 'connection' ? relay.value : '';
+          p.backup_relay_id = p.relay_id ? backup.value : '';
           p.enabled = p.kind === 'connection' && enabled.checked;
           p.inlets =
             p.kind === 'connection'
@@ -1011,9 +1067,8 @@ window.VeilConnections = function (options) {
               p,
               revision,
               apply,
-              embeddedRelay && p.relay_id === embeddedRelay.id
-                ? embeddedRelay
-                : null,
+              embedded.find((r) => p.relay_id === r.id),
+              embedded.find((r) => p.backup_relay_id === r.id),
             )
               .then(function (r) {
                 if (r.revision) {
@@ -1044,6 +1099,7 @@ window.VeilConnections = function (options) {
           var disconnects =
             JSON.stringify(p.config) !== JSON.stringify(profile.config) ||
             p.relay_id !== (profile.relay_id || '') ||
+            p.backup_relay_id !== (profile.backup_relay_id || '') ||
             (profile.enabled && !p.enabled) ||
             (profile.inlets || []).some(function (old) {
               return !p.inlets.some(function (entry) {
@@ -1200,23 +1256,32 @@ window.VeilConnections = function (options) {
             var value = JSON.parse(text);
             if (!value || typeof value !== 'object' || Array.isArray(value))
               throw new Error(_('Configuration must be a JSON object.'));
-            var embeddedRelay;
+            const embedded = [];
             if (value.profile) {
               if (value.version !== 1)
                 throw new Error(_('Unsupported connection bundle version.'));
-              embeddedRelay = value.relay;
-              value = value.profile;
-              if (embeddedRelay) {
+              const bundle = value;
+              value = bundle.profile;
+              if (
+                value.backup_relay_id &&
+                (!value.relay_id || value.relay_id === value.backup_relay_id)
+              )
+                throw new Error(_('Invalid embedded relay.'));
+              for (const key of ['relay', 'backup_relay']) {
+                const relay = bundle[key];
+                if (!relay) continue;
                 if (
-                  embeddedRelay.kind !== 'relay' ||
-                  value.relay_id !== embeddedRelay.id
+                  relay.kind !== 'relay' ||
+                  !relay.id ||
+                  value[key + '_id'] !== relay.id
                 )
                   throw new Error(_('Invalid embedded relay.'));
-                embeddedRelay.id =
+                relay.id =
                   'relay-' +
                   Date.now().toString(36) +
                   Math.random().toString(36).slice(2, 6);
-                value.relay_id = embeddedRelay.id;
+                value[key + '_id'] = relay.id;
+                embedded.push(relay);
               }
             }
             var p;
@@ -1225,11 +1290,13 @@ window.VeilConnections = function (options) {
               p.id = 'node-' + Date.now().toString(36);
               p.enabled = false;
               if (
-                p.relay_id &&
-                !embeddedRelay &&
-                !this.rows.some(function (r) {
-                  return r.id === p.relay_id && r.kind === 'relay';
-                })
+                [p.relay_id, p.backup_relay_id].some(
+                  (id) =>
+                    id &&
+                    !this.rows
+                      .concat(embedded)
+                      .some((r) => r.id === id && r.kind === 'relay'),
+                )
               )
                 throw new Error(
                   _(
@@ -1253,7 +1320,7 @@ window.VeilConnections = function (options) {
                 ],
               };
             }
-            this.edit(p, '', embeddedRelay);
+            this.edit(p, '', embedded);
           }, this),
         )
         .catch(function (e) {

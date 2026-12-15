@@ -43,7 +43,8 @@ function bridge({ platform, readonly = false, language = 'en', seed = [] }) {
   const rows = () =>
     Array.from(profiles.values()).map((p) => {
       const actual = running.get(p.id),
-        relay = profiles.get((actual || p).relay_id);
+        relay = profiles.get((actual || p).relay_id),
+        backup = profiles.get((actual || p).backup_relay_id);
       const diagnostic = {
         started_at: '2026-09-29T03:00:00Z',
         connection_limit: 64,
@@ -69,6 +70,24 @@ function bridge({ platform, readonly = false, language = 'en', seed = [] }) {
         relay_id: (actual || p).relay_id,
         relay_name: relay?.name,
         relay_server: relay?.config.server,
+        backup_relay_id: backup?.id,
+        backup_relay_name: backup?.name,
+        backup_relay_server: backup?.config.server,
+        ...(backup && actual
+          ? {
+              backup_relay: {
+                state: 'running',
+                stats: {},
+                diagnostics: copy(diagnostic),
+              },
+              failover: {
+                using_backup: true,
+                switches: 1,
+                suppressed: 5,
+                backup_pool: { streams: 2 },
+              },
+            }
+          : {}),
         revision: revisions.get(p.id),
         state: p.kind === 'relay' ? 'ready' : actual ? 'running' : 'stopped',
         pending: !!actual && JSON.stringify(actual) !== JSON.stringify(p),
@@ -117,6 +136,9 @@ function bridge({ platform, readonly = false, language = 'en', seed = [] }) {
         version: 1,
         profile: copy(old),
         relay: old?.relay_id ? copy(profiles.get(old.relay_id)) : undefined,
+        backup_relay: old?.backup_relay_id
+          ? copy(profiles.get(old.backup_relay_id))
+          : undefined,
       };
     if (q.action === 'connection_test')
       return {
@@ -132,6 +154,15 @@ function bridge({ platform, readonly = false, language = 'en', seed = [] }) {
         return fail('invalid_config', 'Missing required field');
       if (p.relay_id && !profiles.has(p.relay_id) && q.relay?.id !== p.relay_id)
         return fail('invalid_config', 'Relay missing');
+      if (q.backup_relay) {
+        if (
+          p.backup_relay_id !== q.backup_relay.id ||
+          p.relay_id === p.backup_relay_id
+        )
+          return fail('invalid_config', 'Backup mismatch');
+        profiles.set(q.backup_relay.id, copy(q.backup_relay));
+        revisions.set(q.backup_relay.id, String(next++));
+      }
       if (q.relay) {
         profiles.set(q.relay.id, copy(q.relay));
         revisions.set(q.relay.id, String(next++));
@@ -148,7 +179,11 @@ function bridge({ platform, readonly = false, language = 'en', seed = [] }) {
       old.enabled = false;
       running.delete(id);
     } else if (q.action === 'connection_delete') {
-      if (Array.from(profiles.values()).some((p) => p.relay_id === id))
+      if (
+        Array.from(profiles.values()).some(
+          (p) => p.relay_id === id || p.backup_relay_id === id,
+        )
+      )
         return fail('in_use', 'Relay is in use');
       profiles.delete(id);
       running.delete(id);
@@ -475,15 +510,23 @@ const server = http.createServer((req, res) => {
         config: { ...config, server: 'relay.example:443' },
         inlets: [],
       };
+      const backup = {
+        ...relay,
+        id: 'backup-origin',
+        name: 'Secondary',
+        config: { ...config, server: 'spare.example:443' },
+      };
       const bundle = {
         version: 1,
         relay,
+        backup_relay: backup,
         profile: {
           id: 'imported',
           name: 'Via relay',
           kind: 'connection',
           enabled: false,
           relay_id: relay.id,
+          backup_relay_id: backup.id,
           config,
           inlets: [
             { protocol: 'mixed', listen: '127.0.0.1:1090' },
@@ -497,8 +540,33 @@ const server = http.createServer((req, res) => {
         .fill(JSON.stringify(bundle));
       await button('Import', dialog).click();
       await dialog.getByLabel('Name', { exact: true }).waitFor();
+      const first = dialog.getByRole('combobox', { name: 'Connect through' });
+      const second = dialog.getByRole('combobox', { name: 'Backup relay' });
+      const a = await first.inputValue(),
+        b = await second.inputValue();
+      assert(a && b && a !== b && a !== relay.id && b !== backup.id);
+      await first.selectOption(b);
+      assert.equal(await second.inputValue(), a);
+      await first.selectOption('');
+      assert(await second.isDisabled());
+      assert.equal(await second.inputValue(), '');
+      await first.selectOption(a);
+      await second.selectOption(b);
+      await second.scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: path.join(out, platform + '-failover-form.png'),
+      });
       await dialog.locator('#veil-enabled').check();
       await save(true);
+      await card('Via relay')
+        .locator('.veil-route')
+        .filter({ hasText: 'spare.example:443' })
+        .getByText('In use', { exact: true })
+        .waitFor();
+      await page.screenshot({
+        path: path.join(out, platform + '-failover.png'),
+        fullPage: true,
+      });
       await card('Via relay')
         .getByText('relay.example:443', { exact: true })
         .waitFor();
@@ -536,6 +604,10 @@ const server = http.createServer((req, res) => {
         assert.equal(
           await page.evaluate(() => testExport.relay.config.server),
           'relay.example:443',
+        );
+        assert.equal(
+          await page.evaluate(() => testExport.backup_relay.config.server),
+          'spare.example:443',
         );
       }
       await page.screenshot({

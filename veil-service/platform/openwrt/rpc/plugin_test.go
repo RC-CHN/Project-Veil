@@ -19,6 +19,8 @@ func TestRPCBoundary(t *testing.T) {
 		{"connection_get", `{"id":"la"}`, true},
 		{"connection_get", `{"id":null}`, false},
 		{"connection_save", `{"profile":null}`, false},
+		{"connection_save", `{"profile":{"relay_id":"a","backup_relay_id":"b"},"relay":{"id":"a"},"backup_relay":{"id":"b"}}`, true},
+		{"connection_save", `{"backup_relay":{"unknown":true}}`, false},
 		{"connection_save", `{"profile":{"unknown":true}}`, false},
 		{"connection_test", `{"id":"la","target":"http://other"}`, false},
 		{"connection_save", `{"apply":null}`, false},
@@ -41,6 +43,9 @@ func TestRPCBoundary(t *testing.T) {
 					called = true
 					if socket != Socket || q.Action != tc.method || q.Version != control.Version {
 						t.Fatalf("invalid forwarding: %q %+v", socket, q)
+					}
+					if tc.method == "connection_save" && (q.Profile == nil || q.BackupRelay == nil || q.Relay == nil || q.Profile.BackupRelayID != q.BackupRelay.ID || q.Relay.ID != q.Profile.RelayID) {
+						t.Fatal("lost relay references")
 					}
 					if tc.method == "save" && (q.ExpectedRevision == nil || *q.ExpectedRevision != "" || len(q.Config) == 0) {
 						t.Fatal("lost save revision/configuration")

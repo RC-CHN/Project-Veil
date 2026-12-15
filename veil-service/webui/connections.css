@@ -57,6 +57,17 @@
   opacity: 0.72;
   line-height: 1.7;
 }
+.veil-paths {
+  margin-bottom: 16px;
+}
+.veil-paths .veil-route {
+  align-items: center;
+  margin-bottom: 6px;
+}
+.veil-active-path {
+  color: var(--accent, #216748);
+  font-size: 12px;
+}
 .veil-route {
   display: flex;
   flex-wrap: wrap;
@@ -273,8 +284,17 @@
   min-width: 0;
   width: 100%;
 }
+.veil-dialog select.cbi-input-select {
+  appearance: auto;
+  background-image: none;
+}
 .veil-dialog input[type='checkbox'] {
   width: auto;
+  margin: 0;
+}
+.veil-dialog .veil-enable {
+  min-height: 26px;
+  margin-bottom: 10px;
 }
 .veil-dialog button,
 .veil-page button {

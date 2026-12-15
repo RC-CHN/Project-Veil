@@ -192,10 +192,11 @@ func (a *App) Export(id string) error {
 		return errors.New(r.Error.Message)
 	}
 	data, err := json.MarshalIndent(struct {
-		Version int              `json:"version"`
-		Profile *control.Profile `json:"profile"`
-		Relay   *control.Profile `json:"relay,omitempty"`
-	}{1, r.Profile, r.Relay}, "", "  ")
+		Version     int              `json:"version"`
+		Profile     *control.Profile `json:"profile"`
+		Relay       *control.Profile `json:"relay,omitempty"`
+		BackupRelay *control.Profile `json:"backup_relay,omitempty"`
+	}{1, r.Profile, r.Relay, r.BackupRelay}, "", "  ")
 	if err != nil {
 		return err
 	}
