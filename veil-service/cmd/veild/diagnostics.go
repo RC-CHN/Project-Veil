@@ -19,9 +19,11 @@ type diagnosticLog struct {
 }
 
 type diagnosticCursor struct {
-	started  time.Time
-	sequence uint64
-	state    string
+	started     time.Time
+	sequence    uint64
+	switches    uint64
+	unavailable bool
+	state       string
 }
 
 func (d *diagnosticLog) sample(id, hop string, s service.Snapshot, seen map[string]bool) {
@@ -56,7 +58,26 @@ func (d *diagnosticLog) sample(id, hop string, s service.Snapshot, seen map[stri
 		}{"connection_state", id, hop, s.State, s.Error})
 		d.logger.Print(string(b))
 	}
+	if f := s.Failover; f != nil {
+		current.switches, current.unavailable = f.Switches, f.BothUnavailable
+		if current.switches != previous.switches || current.unavailable != previous.unavailable {
+			b, _ := json.Marshal(struct {
+				Type            string `json:"type"`
+				ID              string `json:"connection_id"`
+				UsingBackup     bool   `json:"using_backup"`
+				BothUnavailable bool   `json:"both_unavailable"`
+				Switches        uint64 `json:"switches"`
+				Suppressed      uint64 `json:"suppressed"`
+				PrimaryError    string `json:"primary_error,omitempty"`
+				BackupError     string `json:"backup_error,omitempty"`
+			}{"relay_switch", id, f.UsingBackup, f.BothUnavailable, f.Switches, f.Suppressed, f.PrimaryError, f.BackupError})
+			d.logger.Print(string(b))
+		}
+	}
 	d.cursors[key] = current
+	if s.BackupRelay != nil {
+		d.sample(id, "backup_relay", *s.BackupRelay, seen)
+	}
 	if s.Relay != nil {
 		d.sample(id, "relay", *s.Relay, seen)
 	}

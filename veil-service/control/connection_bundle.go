@@ -8,16 +8,22 @@ import (
 	"os"
 )
 
-// saveConnection imports an optional relay and its connection in one commit.
+// saveConnection imports relays and their connection in one commit.
 // Imported IDs never replace an unrelated relay, even when a UI retries a save.
-func (c *Catalog) saveConnection(p *Profile, relay *Profile) error {
-	staged := &Catalog{profiles: make(map[string]Profile, len(c.profiles)+2), entries: c.entries}
+func (c *Catalog) saveConnection(p, relay, backup *Profile) error {
+	staged := &Catalog{profiles: make(map[string]Profile, len(c.profiles)+3), entries: c.entries}
 	for id, v := range c.profiles {
 		staged.profiles[id] = v
 	}
-	if relay != nil {
-		r := cloneProfile(*relay)
-		if p.Kind != "connection" || r.Kind != "relay" || p.RelayID != r.ID || p.ID == r.ID {
+	for _, dep := range []struct {
+		id      string
+		profile *Profile
+	}{{p.RelayID, relay}, {p.BackupRelayID, backup}} {
+		if dep.profile == nil {
+			continue
+		}
+		r := cloneProfile(*dep.profile)
+		if p.Kind != "connection" || r.Kind != "relay" || dep.id != r.ID || p.ID == r.ID {
 			return errors.New("embedded relay does not match the connection")
 		}
 		if err := staged.validate(&r); err != nil {
@@ -83,8 +89,11 @@ func (c *Catalog) export(p Profile) Response {
 		return Fail("export_failed", err)
 	}
 	response := Response{Version: Version, Profile: &p}
-	if p.RelayID != "" {
-		r, exists := c.profiles[p.RelayID]
+	for i, id := range []string{p.RelayID, p.BackupRelayID} {
+		if id == "" {
+			continue
+		}
+		r, exists := c.profiles[id]
 		if !exists {
 			return Fail("export_failed", errors.New("relay is missing"))
 		}
@@ -92,7 +101,11 @@ func (c *Catalog) export(p Profile) Response {
 		if err != nil {
 			return Fail("export_failed", err)
 		}
-		response.Relay = &r
+		if i == 0 {
+			response.Relay = &r
+		} else {
+			response.BackupRelay = &r
+		}
 	}
 	return response
 }

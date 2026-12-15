@@ -52,3 +52,26 @@ func TestDiagnosticLogHopDedupAndRestart(t *testing.T) {
 		t.Fatal("restart discarded error sequence", errors)
 	}
 }
+
+func TestDiagnosticRelaySwitch(t *testing.T) {
+	var buf bytes.Buffer
+	d := diagnosticLog{logger: log.New(&buf, "", 0), cursors: map[string]diagnosticCursor{}}
+	s := service.Snapshot{State: "running", BackupRelay: &service.Snapshot{State: "running"}, Failover: &service.FailoverStatus{}}
+	poll := func() { d.sample("a", "endpoint", s, map[string]bool{}) }
+	poll()
+	s.Failover.UsingBackup = true
+	s.Failover.PrimaryError = "timeout"
+	s.Failover.Switches = 1
+	poll()
+	poll()
+	s.Failover.BothUnavailable = true
+	s.Failover.BackupError = "eof"
+	s.Failover.UsingBackup = false
+	poll()
+	s.Failover.Suppressed++
+	poll()
+	if got := strings.Count(buf.String(), `"type":"relay_switch"`); got != 2 || !strings.Contains(buf.String(), `"hop":"backup_relay"`) ||
+		!strings.Contains(buf.String(), `"primary_error":"timeout"`) || !strings.Contains(buf.String(), `"backup_error":"eof"`) {
+		t.Fatal(buf.String())
+	}
+}

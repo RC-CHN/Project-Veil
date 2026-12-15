@@ -9,13 +9,14 @@ import (
 const Version = 1
 
 type Request struct {
-	Version int             `json:"version"`
-	Action  string          `json:"action"`
-	ID      string          `json:"id,omitempty"`
-	Profile *Profile        `json:"profile,omitempty"`
-	Relay   *Profile        `json:"relay,omitempty"`
-	Apply   bool            `json:"apply,omitempty"`
-	Config  json.RawMessage `json:"config,omitempty"`
+	Version     int             `json:"version"`
+	Action      string          `json:"action"`
+	ID          string          `json:"id,omitempty"`
+	Profile     *Profile        `json:"profile,omitempty"`
+	Relay       *Profile        `json:"relay,omitempty"`
+	BackupRelay *Profile        `json:"backup_relay,omitempty"`
+	Apply       bool            `json:"apply,omitempty"`
+	Config      json.RawMessage `json:"config,omitempty"`
 	// Optional compare-and-swap guard for save/start/restart from multiple UIs.
 	ExpectedRevision *string `json:"expected_revision,omitempty"`
 }
@@ -30,6 +31,7 @@ type Response struct {
 	Connections []ConnectionStatus `json:"connections,omitempty"`
 	Profile     *Profile           `json:"profile,omitempty"`
 	Relay       *Profile           `json:"relay,omitempty"`
+	BackupRelay *Profile           `json:"backup_relay,omitempty"`
 	Probe       *ProbeResult       `json:"probe,omitempty"`
 	Status      *Status            `json:"status,omitempty"`
 	Revision    string             `json:"revision,omitempty"`

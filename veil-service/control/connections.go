@@ -22,13 +22,14 @@ import (
 )
 
 type Profile struct {
-	ID      string          `json:"id"`
-	Name    string          `json:"name"`
-	Kind    string          `json:"kind"`
-	Enabled bool            `json:"enabled"`
-	RelayID string          `json:"relay_id,omitempty"`
-	Config  service.Config  `json:"config"`
-	Inlets  []service.Inlet `json:"inlets"`
+	ID            string          `json:"id"`
+	Name          string          `json:"name"`
+	Kind          string          `json:"kind"`
+	Enabled       bool            `json:"enabled"`
+	RelayID       string          `json:"relay_id,omitempty"`
+	BackupRelayID string          `json:"backup_relay_id,omitempty"`
+	Config        service.Config  `json:"config"`
+	Inlets        []service.Inlet `json:"inlets"`
 }
 type ProbeResult struct {
 	OK           bool      `json:"ok"`
@@ -37,18 +38,25 @@ type ProbeResult struct {
 	At           time.Time `json:"at"`
 	Target       string    `json:"target"`
 }
+type relayStatus struct {
+	RelayID           string `json:"relay_id,omitempty"`
+	RelayName         string `json:"relay_name,omitempty"`
+	RelayServer       string `json:"relay_server,omitempty"`
+	BackupRelayID     string `json:"backup_relay_id,omitempty"`
+	BackupRelayName   string `json:"backup_relay_name,omitempty"`
+	BackupRelayServer string `json:"backup_relay_server,omitempty"`
+}
+
 type ConnectionStatus struct {
-	ID          string          `json:"id"`
-	Name        string          `json:"name"`
-	Kind        string          `json:"kind"`
-	Server      string          `json:"server"`
-	Enabled     bool            `json:"enabled"`
-	RelayID     string          `json:"relay_id,omitempty"`
-	RelayName   string          `json:"relay_name,omitempty"`
-	RelayServer string          `json:"relay_server,omitempty"`
-	Inlets      []service.Inlet `json:"inlets"`
-	Revision    string          `json:"revision"`
-	Pending     bool            `json:"pending"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Kind    string `json:"kind"`
+	Server  string `json:"server"`
+	Enabled bool   `json:"enabled"`
+	relayStatus
+	Inlets   []service.Inlet `json:"inlets"`
+	Revision string          `json:"revision"`
+	Pending  bool            `json:"pending"`
 	service.Snapshot
 	Probe *ProbeResult `json:"probe,omitempty"`
 }
@@ -57,14 +65,15 @@ type catalogFile struct {
 	Profiles []Profile `json:"profiles"`
 }
 type connectionEntry struct {
-	testing                                 bool
-	server, relayID, relayName, relayServer string
-	transport                               string
-	run                                     *service.Connection
-	active                                  string
-	err                                     string
-	probe                                   *ProbeResult
-	last                                    *service.Snapshot
+	testing   bool
+	server    string
+	relays    relayStatus
+	transport string
+	run       *service.Connection
+	active    string
+	err       string
+	probe     *ProbeResult
+	last      *service.Snapshot
 }
 type Catalog struct {
 	mu       sync.Mutex
@@ -141,18 +150,44 @@ func (c *Catalog) entry(id string) *connectionEntry {
 	}
 	return e
 }
+func (p Profile) usesRelay(id string) bool {
+	return id != "" && (p.RelayID == id || p.BackupRelayID == id)
+}
+
+func (c *Catalog) relayStatus(p Profile) relayStatus {
+	r, b := c.profiles[p.RelayID], c.profiles[p.BackupRelayID]
+	return relayStatus{p.RelayID, r.Name, r.Config.Server, p.BackupRelayID, b.Name, b.Config.Server}
+}
+
+func (c *Catalog) relayConfigs(p Profile) (primary, backup *service.Config, err error) {
+	if p.BackupRelayID != "" && (p.RelayID == "" || p.RelayID == p.BackupRelayID) {
+		return nil, nil, errors.New("select a distinct primary and backup relay")
+	}
+	for i, id := range []string{p.RelayID, p.BackupRelayID} {
+		if id == "" {
+			continue
+		}
+		r, ok := c.profiles[id]
+		if !ok || r.Kind != "relay" {
+			return nil, nil, errors.New("select an existing relay")
+		}
+		if i == 0 {
+			primary = &r.Config
+		} else {
+			backup = &r.Config
+		}
+	}
+	return primary, backup, nil
+}
+
 func (c *Catalog) list() []ConnectionStatus {
 	rows := make([]ConnectionStatus, 0, len(c.profiles))
 	for id, p := range c.profiles {
 		e := c.entry(id)
-		s := ConnectionStatus{ID: id, Name: p.Name, Kind: p.Kind, Server: p.Config.Server, Enabled: p.Enabled, RelayID: p.RelayID, Inlets: slices.Clone(p.Inlets), Revision: revision(p), Snapshot: service.Snapshot{State: "stopped"}}
+		s := ConnectionStatus{ID: id, Name: p.Name, Kind: p.Kind, Server: p.Config.Server, Enabled: p.Enabled, relayStatus: c.relayStatus(p), Inlets: slices.Clone(p.Inlets), Revision: revision(p), Snapshot: service.Snapshot{State: "stopped"}}
 		if e.probe != nil {
 			probe := *e.probe
 			s.Probe = &probe
-		}
-		if r, ok := c.profiles[p.RelayID]; ok {
-			s.RelayName = r.Name
-			s.RelayServer = r.Config.Server
 		}
 		if e.last != nil && e.run == nil {
 			s.Snapshot = *e.last
@@ -163,9 +198,7 @@ func (c *Catalog) list() []ConnectionStatus {
 			s.Snapshot = e.run.Snapshot()
 			s.Pending = e.active != c.runtimeRevision(p)
 			s.Server = e.server
-			s.RelayID = e.relayID
-			s.RelayName = e.relayName
-			s.RelayServer = e.relayServer
+			s.relayStatus = e.relays
 			s.Inlets = e.run.Inlets()
 		}
 		if e.err != "" {
@@ -190,9 +223,11 @@ func (c *Catalog) runtimeRevision(p Profile) string {
 	p.Name = ""
 	p.Enabled = false
 	s := revision(p)
-	if r, ok := c.profiles[p.RelayID]; ok {
-		r.Name = ""
-		s += revision(r)
+	for _, id := range []string{p.RelayID, p.BackupRelayID} {
+		if r, ok := c.profiles[id]; ok {
+			r.Name = ""
+			s += revision(r)
+		}
 	}
 	return s
 }
@@ -260,16 +295,13 @@ func (c *Catalog) validate(p *Profile) error {
 		return errors.New("server must include host and port")
 	}
 	if p.Kind == "relay" {
-		if p.RelayID != "" || len(p.Inlets) > 0 || p.Enabled {
+		if p.RelayID != "" || p.BackupRelayID != "" || len(p.Inlets) > 0 || p.Enabled {
 			return errors.New("relay profiles have no listeners or enable switch")
 		}
 		return nil
 	}
-	if p.RelayID != "" {
-		r, ok := c.profiles[p.RelayID]
-		if !ok || r.Kind != "relay" {
-			return errors.New("select an existing relay")
-		}
+	if _, _, err := c.relayConfigs(*p); err != nil {
+		return err
 	}
 	if len(p.Inlets) > 8 {
 		return errors.New("at most 8 listeners per connection")
@@ -342,7 +374,7 @@ func (c *Catalog) stop(id string) {
 func (c *Catalog) apply(p Profile) error {
 	if p.Kind == "relay" {
 		for _, v := range c.profiles {
-			if v.RelayID == p.ID && v.Enabled {
+			if v.usesRelay(p.ID) && v.Enabled {
 				if err := c.apply(v); err != nil {
 					return fmt.Errorf("%s: %w", v.Name, err)
 				}
@@ -353,9 +385,7 @@ func (c *Catalog) apply(p Profile) error {
 	e := c.entry(p.ID)
 	wanted := c.runtimeRevision(p)
 	if e.run != nil && e.active == wanted && p.Enabled {
-		if r, ok := c.profiles[p.RelayID]; ok {
-			e.relayName = r.Name
-		}
+		e.relays = c.relayStatus(p)
 		return nil
 	}
 	if e.run != nil && p.Enabled && e.transport == c.transportRevision(p) {
@@ -373,15 +403,12 @@ func (c *Catalog) apply(p Profile) error {
 	if !p.Enabled {
 		return nil
 	}
-	var relay *service.Config
-	if p.RelayID != "" {
-		r, ok := c.profiles[p.RelayID]
-		if !ok {
-			return errors.New("relay does not exist")
-		}
-		relay = &r.Config
+	relay, backup, err := c.relayConfigs(p)
+	if err != nil {
+		e.err = err.Error()
+		return err
 	}
-	run, err := service.OpenConnection(p.Config, p.Inlets, relay)
+	run, err := service.OpenConnectionWithBackup(p.Config, p.Inlets, relay, backup)
 	if err != nil {
 		e.err = err.Error()
 		return err
@@ -390,13 +417,7 @@ func (c *Catalog) apply(p Profile) error {
 	e.active = wanted
 	e.transport = c.transportRevision(p)
 	e.server = p.Config.Server
-	e.relayID = p.RelayID
-	e.relayName = ""
-	e.relayServer = ""
-	if r, ok := c.profiles[p.RelayID]; ok {
-		e.relayName = r.Name
-		e.relayServer = r.Config.Server
-	}
+	e.relays = c.relayStatus(p)
 	return nil
 }
 func (c *Catalog) Handle(q Request) Response {
@@ -447,7 +468,7 @@ func (c *Catalog) Handle(q Request) Response {
 		return c.export(p)
 	case "connection_save":
 		next := cloneProfile(*q.Profile)
-		if err := c.saveConnection(&next, q.Relay); err != nil {
+		if err := c.saveConnection(&next, q.Relay, q.BackupRelay); err != nil {
 			return Fail("invalid_config", err)
 		}
 		response.Revision = revision(next)
@@ -474,7 +495,7 @@ func (c *Catalog) Handle(q Request) Response {
 		}
 	case "connection_delete":
 		for _, v := range c.profiles {
-			if v.RelayID == p.ID {
+			if v.usesRelay(p.ID) {
 				return Fail("in_use", fmt.Errorf("relay is used by %s", v.Name))
 			}
 		}
@@ -565,17 +586,12 @@ func (c *Catalog) test(q Request) Response {
 	revision := c.runtimeRevision(p)
 	run := entry.run
 	temporary := run == nil || entry.active != revision
-	var relay *service.Config
-	if p.RelayID != "" {
-		r := c.profiles[p.RelayID]
-		relay = &r.Config
-	}
+	relay, backup, err := c.relayConfigs(p)
 	c.mu.Unlock()
 	started := time.Now()
 	result := &ProbeResult{At: started, Target: "https://www.google.com/generate_204"}
-	var err error
-	if temporary {
-		run, err = service.OpenConnection(p.Config, nil, relay)
+	if temporary && err == nil {
+		run, err = service.OpenConnectionWithBackup(p.Config, nil, relay, backup)
 	}
 	if err == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)

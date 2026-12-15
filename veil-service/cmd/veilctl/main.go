@@ -72,9 +72,10 @@ func run() error {
 			}
 			if _, bundle := shape["profile"]; bundle {
 				var v struct {
-					Version int              `json:"version"`
-					Profile *control.Profile `json:"profile"`
-					Relay   *control.Profile `json:"relay,omitempty"`
+					Version     int              `json:"version"`
+					Profile     *control.Profile `json:"profile"`
+					Relay       *control.Profile `json:"relay,omitempty"`
+					BackupRelay *control.Profile `json:"backup_relay,omitempty"`
 				}
 				if err := d.Decode(&v); err != nil {
 					return err
@@ -82,7 +83,7 @@ func run() error {
 				if v.Version != 1 {
 					return errors.New("unsupported connection bundle version")
 				}
-				q.Profile, q.Relay = v.Profile, v.Relay
+				q.Profile, q.Relay, q.BackupRelay = v.Profile, v.Relay, v.BackupRelay
 			} else if err := d.Decode(&q.Profile); err != nil {
 				return err
 			}
