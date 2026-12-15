@@ -126,6 +126,8 @@ func (s *Session) idleDeadlineLocked() {
 	s.conn.SetReadDeadline(deadline)
 }
 
+// controlLocked takes ownership of the payload until the writer consumes it.
+// OPEN shares the immutable metadata copy held by its stream.
 func (s *Session) controlLocked(t byte, id uint32, p []byte, done chan error) error {
 	if s.err != nil {
 		return s.err
@@ -145,7 +147,7 @@ func (s *Session) controlLocked(t byte, id uint32, p []byte, done chan error) er
 	if len(s.controls) >= maxControls {
 		return ErrFull
 	}
-	s.controls = append(s.controls, control{frame: frame{t, id, append([]byte(nil), p...)}, done: done})
+	s.controls = append(s.controls, control{frame: frame{t, id, p}, done: done})
 	signal(s.wake)
 	return nil
 }
@@ -174,7 +176,7 @@ func (s *Session) Open(ctx context.Context, metadata []byte) (*Stream, error) {
 	}
 	s.lastID = id
 	st := s.newStreamLocked(id, metadata)
-	err := s.controlLocked(open, id, metadata, nil)
+	err := s.controlLocked(open, id, st.metadata, nil)
 	s.mu.Unlock()
 	if err != nil {
 		st.Close()
@@ -466,16 +468,18 @@ func (s *Session) writeLoop() {
 			}
 			buf = append(buf[:0], s.prefix...)
 			s.prefix = nil
-			var controlStorage [maxControls]control
-			sentControls := controlStorage[:0]
+			var ackStorage [maxControls]chan error
+			acks := ackStorage[:0]
 			consumed := 0
 			for consumed < len(s.controls) {
 				c := s.controls[consumed]
-				if len(buf) > 0 && len(buf)+headerSize+len(c.payload) > limit && len(sentControls) > 0 {
+				if len(buf) > 0 && len(buf)+headerSize+len(c.payload) > limit && consumed > 0 {
 					break
 				}
 				buf = appendFrame(buf, c.typ, c.id, c.payload)
-				sentControls = append(sentControls, c)
+				if c.done != nil {
+					acks = append(acks, c.done)
+				}
 				consumed++
 				if len(buf) >= limit {
 					break
@@ -547,7 +551,7 @@ func (s *Session) writeLoop() {
 			if s.opts.Padding != nil {
 				if pad {
 					err = s.opts.Padding(padLimit, padRecords, padBudget)
-				} else if len(ready) == 0 && len(sentControls) > 0 {
+				} else if len(ready) == 0 && consumed > 0 {
 					// A tiny grant must not create a fixed-length, fixed-period
 					// reverse-direction packet for every bulk transfer window.
 					cap := s.shape.control.choose()
@@ -570,10 +574,8 @@ func (s *Session) writeLoop() {
 			for _, r := range completed {
 				r.finishLocked(err)
 			}
-			for _, c := range sentControls {
-				if c.done != nil {
-					c.done <- err
-				}
+			for _, ack := range acks {
+				ack <- err
 			}
 			s.mu.Unlock()
 			if err != nil {

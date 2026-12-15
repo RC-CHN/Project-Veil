@@ -10,6 +10,13 @@ import (
 	"veil/internal/wire"
 )
 
+// io.Writer must leave the buffer untouched. Reuse the fixed replies across
+// negotiations instead of allocating them on every connection.
+var (
+	noAuth    = []byte{5, 0}
+	connected = []byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0}
+)
+
 // ReadConnect consumes only the negotiation. Pipelined application data stays
 // in r for the caller. All peeks fit in the proxy reader (at most 259 bytes).
 func ReadConnect(r *bufio.Reader, w io.Writer) (string, error) {
@@ -30,7 +37,7 @@ func ReadConnect(r *bufio.Reader, w io.Writer) (string, error) {
 		w.Write([]byte{5, 255})
 		return "", errors.New("socks: no supported authentication method")
 	}
-	if _, err := w.Write([]byte{5, 0}); err != nil {
+	if _, err := w.Write(noAuth); err != nil {
 		return "", err
 	}
 	req, err := r.Peek(4)
@@ -74,6 +81,10 @@ func ReadConnect(r *bufio.Reader, w io.Writer) (string, error) {
 	return address, err
 }
 func Reply(c io.Writer, code byte) error {
+	if code == 0 {
+		_, err := c.Write(connected)
+		return err
+	}
 	_, err := c.Write([]byte{5, code, 0, 1, 0, 0, 0, 0, 0, 0})
 	return err
 }

@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"strconv"
@@ -133,16 +132,23 @@ func EncodeAddress(address string) ([]byte, error) {
 	var b []byte
 	ip := net.ParseIP(host)
 	if v := ip.To4(); v != nil {
-		b = append([]byte{1}, v...)
+		b = make([]byte, 7)
+		b[0] = 1
+		copy(b[1:], v)
 	} else if ip != nil {
-		b = append([]byte{4}, ip.To16()...)
+		b = make([]byte, 19)
+		b[0] = 4
+		copy(b[1:], ip.To16())
 	} else {
 		if len(host) == 0 || len(host) > 255 {
 			return nil, ErrProtocol
 		}
-		b = append([]byte{3, byte(len(host))}, []byte(host)...)
+		b = make([]byte, 4+len(host))
+		b[0], b[1] = 3, byte(len(host))
+		copy(b[2:], host)
 	}
-	return append(b, byte(pn>>8), byte(pn)), nil
+	b[len(b)-2], b[len(b)-1] = byte(pn>>8), byte(pn)
+	return b, nil
 }
 func DecodeAddress(p []byte) (string, error) {
 	if len(p) < 4 {
@@ -184,5 +190,5 @@ func DecodeAddress(p []byte) (string, error) {
 	if port == 0 {
 		return "", ErrProtocol
 	}
-	return net.JoinHostPort(host, fmt.Sprint(port)), nil
+	return net.JoinHostPort(host, strconv.Itoa(port)), nil
 }

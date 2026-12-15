@@ -19,6 +19,8 @@ import (
 // Reset drops the previous connection; the fixed cache bounds retained capacity.
 var proxyReaders = make(chan *bufio.Reader, 32)
 
+var connectOK = []byte("HTTP/1.1 200 Connection Established\r\n\r\n")
+
 func takeProxyReader(r io.Reader) *bufio.Reader {
 	select {
 	case b := <-proxyReaders:
@@ -133,7 +135,7 @@ func httpProxy(client *core.Client, timeout time.Duration, mixed bool) Handler {
 		}
 		defer stream.Close()
 		if connect {
-			if _, err := io.WriteString(local, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+			if _, err := local.Write(connectOK); err != nil {
 				return err
 			}
 			local.SetDeadline(time.Time{})

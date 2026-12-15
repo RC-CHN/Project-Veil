@@ -130,3 +130,20 @@ func FuzzRead(f *testing.F) {
 		}
 	})
 }
+
+func BenchmarkAddressRoundTrip(b *testing.B) {
+	for _, address := range []string{"127.0.0.1:443", "[2001:db8::1]:443", "cdn.example.org:443"} {
+		b.Run(address, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				encoded, err := EncodeAddress(address)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if decoded, err := DecodeAddress(encoded); err != nil || decoded != address {
+					b.Fatalf("decoded=%s err=%v", decoded, err)
+				}
+			}
+		})
+	}
+}
